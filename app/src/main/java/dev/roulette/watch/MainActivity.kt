@@ -5,6 +5,8 @@ import android.graphics.*
 import android.hardware.*
 import android.opengl.*
 import android.os.Bundle
+import android.os.VibrationEffect
+import android.os.Vibrator
 import android.util.Log
 import android.view.*
 import android.widget.FrameLayout
@@ -20,11 +22,19 @@ private val RED = setOf(1,3,5,7,9,12,14,16,18,19,21,23,25,27,30,32,34,36)
 class MainActivity : Activity(), SensorEventListener, GLSurfaceView.Renderer {
     private lateinit var gl: GLSurfaceView
     private lateinit var info: TextView
+    private lateinit var badge: TextView
     private lateinit var sensors: SensorManager
 
     private val game = Physics() // touched on the GL thread only
     private var shown = false
-    @Volatile private var stats = false
+    private lateinit var vibrator: Vibrator
+    private var lastBuzz = 0L
+    @Volatile private var pace = 0 // vsyncs per frame, 0 = still
+    @Volatile private var looping = false
+    private var resumed = false
+    private var vsync = 0
+    private var drawnX = 0f
+    private var drawnY = 0f
     @Volatile private var tiltX = 0f
     @Volatile private var tiltY = 0f
     private var base: FloatArray? = null
@@ -35,51 +45,97 @@ class MainActivity : Activity(), SensorEventListener, GLSurfaceView.Renderer {
     private var program = 0
     private var side = 480
     private var last = 0L
-    private var statStart = 0L
-    private var frames = 0
-    private var gpuNs = 0L
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         sensors = getSystemService(SensorManager::class.java)
+        vibrator = getSystemService(Vibrator::class.java)
         gl = GLSurfaceView(this)
         gl.setEGLContextClientVersion(3)
         gl.setRenderer(this)
+        gl.renderMode = GLSurfaceView.RENDERMODE_WHEN_DIRTY
         gl.holder.setFixedSize(sizes[0], sizes[0])
         info = TextView(this).apply { setTextColor(Color.WHITE); textSize = 11f; setShadowLayer(4f, 0f, 0f, Color.BLACK) }
         val root = FrameLayout(this)
         root.addView(gl)
         root.addView(info, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
+        // The result: the number in a circle of its pocket colour.
+        badge = TextView(this).apply {
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            includeFontPadding = false
+            typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
+            visibility = View.GONE
+        }
+        val size = (resources.displayMetrics.widthPixels * 0.34f).toInt()
+        badge.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, size * 0.5f)
+        root.addView(badge, FrameLayout.LayoutParams(size, size, Gravity.CENTER))
         setContentView(root)
         touch()
     }
 
-    // Tap 1 spins the wheel, tap 2 throws the ball where the finger is. Long press: frame stats.
+    // Swipe spins the rotor with the speed of the finger; a tap then throws the ball.
     private fun touch() {
+        val slop = ViewConfiguration.get(this).scaledTouchSlop
+        var x0 = 0f; var y0 = 0f; var px = 0f; var py = 0f; var t = 0L
+        var moved = false
+        var speed = 0.0
         gl.setOnTouchListener { v, e ->
-            if (e.actionMasked == MotionEvent.ACTION_UP) {
-                if (e.eventTime - e.downTime > 600) {
-                    stats = !stats
-                    info.text = ""
-                } else {
-                    val a = atan2(v.height / 2f - e.y, e.x - v.width / 2f).toDouble()
-                    info.text = ""
-                    gl.queueEvent { game.tap(a); shown = false }
+            val cx = e.x - v.width / 2f
+            val cy = v.height / 2f - e.y
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> { x0 = cx; y0 = cy; moved = false; speed = 0.0 }
+                MotionEvent.ACTION_MOVE -> {
+                    if (hypot(cx - x0, cy - y0) > slop) moved = true
+                    if (moved) {
+                        // Turn about the centre; the floor on the radius keeps swipes through it calm.
+                        val min = v.width * 0.18f
+                        val d = ((px * cy - py * cx) / max(px * px + py * py, min * min)).toDouble()
+                        val dt = max(e.eventTime - t, 8L) / 1000.0
+                        speed = speed * 0.4 + d / dt * 0.6
+                        send { game.drag(d); shown = false }
+                        badge.visibility = View.GONE
+                    }
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (moved) {
+                        val s = if (e.eventTime - t > 90) 0.0 else speed
+                        send { game.release(s) }
+                    } else {
+                        val a = atan2(cy, cx).toDouble()
+                        send { game.tap(a) }
+                    }
                 }
             }
+            px = cx; py = cy; t = e.eventTime
             true
         }
+    }
+
+    /** A tick whose strength (0..1) follows the speed of the impact. */
+    private fun buzz(strength: Float) {
+        val tick = VibrationEffect.Composition.PRIMITIVE_TICK
+        val effect = if (vibrator.areAllPrimitivesSupported(tick))
+            VibrationEffect.startComposition().addPrimitive(tick, strength).compose()
+        else if (vibrator.hasAmplitudeControl())
+            VibrationEffect.createOneShot(8, (strength * 180).toInt().coerceIn(1, 255))
+        else VibrationEffect.createOneShot((3 + 7 * strength).toLong(), VibrationEffect.DEFAULT_AMPLITUDE)
+        vibrator.vibrate(effect)
     }
 
     override fun onResume() {
         super.onResume()
         gl.onResume()
         base = null
-        sensors.getDefaultSensor(Sensor.TYPE_GRAVITY)?.let { sensors.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME) }
+        resumed = true
+        gl.requestRender()
+        sensors.getDefaultSensor(Sensor.TYPE_GRAVITY)?.let { sensors.registerListener(this, it, SensorManager.SENSOR_DELAY_UI) }
     }
 
     override fun onPause() {
+        resumed = false
+        looping = false
+        Choreographer.getInstance().removeFrameCallback(loop)
         sensors.unregisterListener(this)
         gl.onPause()
         super.onPause()
@@ -91,6 +147,12 @@ class MainActivity : Activity(), SensorEventListener, GLSurfaceView.Renderer {
         for (i in 0..1) b[i] += (e.values[i] - b[i]) * 0.01f
         tiltX = ((e.values[0] - b[0]) * 0.06f).coerceIn(-0.3f, 0.3f)
         tiltY = ((e.values[1] - b[1]) * 0.06f).coerceIn(-0.3f, 0.3f)
+        // At rest, redraw only when the highlights would visibly move.
+        if (pace == 0 && abs(tiltX - drawnX) + abs(tiltY - drawnY) > 0.02f) {
+            drawnX = tiltX
+            drawnY = tiltY
+            gl.requestRender()
+        }
     }
 
     override fun onAccuracyChanged(s: Sensor?, accuracy: Int) {}
@@ -110,20 +172,31 @@ class MainActivity : Activity(), SensorEventListener, GLSurfaceView.Renderer {
         runOnUiThread { info.text = msg }
     }
 
-    override fun onSurfaceCreated(unused: GL10?, config: EGLConfig?) {
-        program = G.glCreateProgram()
-        G.glAttachShader(program, shader(G.GL_VERTEX_SHADER,
+    private fun link(fragment: String): Int {
+        val p = G.glCreateProgram()
+        G.glAttachShader(p, shader(G.GL_VERTEX_SHADER,
             "#version 300 es\nvoid main(){gl_Position=vec4(vec2((gl_VertexID<<1)&2,gl_VertexID&2)*2.-1.,0,1);}"))
-        G.glAttachShader(program, shader(G.GL_FRAGMENT_SHADER, assets.open("wheel.frag").bufferedReader().readText()))
-        G.glLinkProgram(program)
+        G.glAttachShader(p, shader(G.GL_FRAGMENT_SHADER, assets.open(fragment).bufferedReader().readText()))
+        G.glLinkProgram(p)
         val ok = IntArray(1)
-        G.glGetProgramiv(program, G.GL_LINK_STATUS, ok, 0)
-        if (ok[0] == 0) fail(G.glGetProgramInfoLog(program))
-        G.glUseProgram(program)
+        G.glGetProgramiv(p, G.GL_LINK_STATUS, ok, 0)
+        if (ok[0] == 0) fail(G.glGetProgramInfoLog(p))
+        G.glUseProgram(p)
+        return p
+    }
 
-        val tex = IntArray(1)
-        G.glGenTextures(1, tex, 0)
-        G.glBindTexture(G.GL_TEXTURE_2D, tex[0])
+    // Shape and materials are computed once into two textures; each frame only lights them.
+    override fun onSurfaceCreated(unused: GL10?, config: EGLConfig?) {
+        val tex = IntArray(3)
+        G.glGenTextures(3, tex, 0)
+        for (i in 0..1) {
+            G.glBindTexture(G.GL_TEXTURE_2D, tex[i])
+            G.glTexStorage2D(G.GL_TEXTURE_2D, 11, if (i == 0) G.GL_RGBA8 else G.GL_RGB10_A2, 1024, 1024)
+            G.glTexParameteri(G.GL_TEXTURE_2D, G.GL_TEXTURE_MIN_FILTER, G.GL_LINEAR_MIPMAP_LINEAR)
+            G.glTexParameteri(G.GL_TEXTURE_2D, G.GL_TEXTURE_WRAP_S, G.GL_CLAMP_TO_EDGE)
+            G.glTexParameteri(G.GL_TEXTURE_2D, G.GL_TEXTURE_WRAP_T, G.GL_CLAMP_TO_EDGE)
+        }
+        G.glBindTexture(G.GL_TEXTURE_2D, tex[2])
         val bmp = numbers()
         GLUtils.texImage2D(G.GL_TEXTURE_2D, 0, bmp, 0)
         bmp.recycle()
@@ -131,27 +204,52 @@ class MainActivity : Activity(), SensorEventListener, GLSurfaceView.Renderer {
         G.glTexParameteri(G.GL_TEXTURE_2D, G.GL_TEXTURE_MIN_FILTER, G.GL_LINEAR_MIPMAP_LINEAR)
         G.glTexParameteri(G.GL_TEXTURE_2D, G.GL_TEXTURE_WRAP_S, G.GL_CLAMP_TO_EDGE)
         G.glTexParameteri(G.GL_TEXTURE_2D, G.GL_TEXTURE_WRAP_T, G.GL_CLAMP_TO_EDGE)
-        if (G.glGetString(G.GL_EXTENSIONS)?.contains("texture_filter_anisotropic") == true)
-            G.glTexParameterf(G.GL_TEXTURE_2D, 0x84FE, 4f)
+
+        val fbo = IntArray(1)
+        G.glGenFramebuffers(1, fbo, 0)
+        G.glBindFramebuffer(G.GL_FRAMEBUFFER, fbo[0])
+        for (i in 0..1) G.glFramebufferTexture2D(G.GL_FRAMEBUFFER, G.GL_COLOR_ATTACHMENT0 + i, G.GL_TEXTURE_2D, tex[i], 0)
+        G.glDrawBuffers(2, intArrayOf(G.GL_COLOR_ATTACHMENT0, G.GL_COLOR_ATTACHMENT1), 0)
+        val bake = link("bake.frag")
+        G.glViewport(0, 0, 1024, 1024)
+        G.glDrawArrays(G.GL_TRIANGLES, 0, 3)
+        G.glBindFramebuffer(G.GL_FRAMEBUFFER, 0)
+        G.glDeleteFramebuffers(1, fbo, 0)
+        G.glDeleteProgram(bake)
+        G.glDeleteTextures(1, tex, 2)
+
+        program = link("wheel.frag")
+        for (i in 0..1) {
+            G.glActiveTexture(G.GL_TEXTURE0 + i)
+            G.glBindTexture(G.GL_TEXTURE_2D, tex[i])
+            G.glGenerateMipmap(G.GL_TEXTURE_2D)
+        }
+        G.glUniform1i(G.glGetUniformLocation(program, "sa"), 0)
+        G.glUniform1i(G.glGetUniformLocation(program, "sn"), 1)
         last = 0L
     }
 
     override fun onSurfaceChanged(unused: GL10?, w: Int, h: Int) {
         side = w
         G.glViewport(0, 0, w, h)
-        statStart = 0L
     }
 
     override fun onDrawFrame(unused: GL10?) {
         val now = System.nanoTime()
         val dt = if (last == 0L) 0f else min((now - last) / 1e9f, 0.05f)
         last = now
-        val n = ceil(dt / 0.002f).toInt()
-        repeat(n) { game.step(dt.toDouble() / n) }
+        game.step(dt.toDouble())
+        // Only real hits are felt; soft bounces stay silent.
+        val knock = game.takeKnock().toFloat()
+        if (knock > 0.35f && now - lastBuzz > 80_000_000L) {
+            lastBuzz = now
+            buzz(((knock - 0.35f) / 1.2f).coerceIn(0.08f, 0.7f))
+        }
         if (game.phase == Physics.Phase.DONE && !shown) {
+            buzz(0.6f)
             shown = true
             val v = ORDER[game.pocket]
-            runOnUiThread { info.textSize = 44f; info.text = v.toString() }
+            runOnUiThread { showResult(v) }
         }
         fun u(n: String) = G.glGetUniformLocation(program, n)
         G.glUniform1f(u("ang"), (game.wheel % (2 * PI)).toFloat())
@@ -161,18 +259,48 @@ class MainActivity : Activity(), SensorEventListener, GLSurfaceView.Renderer {
         val m = game.r
         val d = if (hidden) 9.0 else if (m < 0.73) m / 0.9125 else 0.8 + (m - 0.73) / 1.35
         G.glUniform2f(u("bp"), (d * cos(game.th)).toFloat(), (d * sin(game.th)).toFloat())
-        val t0 = System.nanoTime()
+        G.glUniform1f(u("bz"), if (hidden) 0f else game.z.toFloat())
         G.glDrawArrays(G.GL_TRIANGLES, 0, 3)
-        G.glFinish() // probe only: wait for the GPU to measure the real frame cost
-        gpuNs += System.nanoTime() - t0
-        frames++
-        if (statStart == 0L) { statStart = now; frames = 0; gpuNs = 0 }
-        else if (now - statStart > 1_000_000_000L) {
-            val text = "%d px\n%.0f fps\n%.1f ms".format(side, frames * 1e9 / (now - statStart), gpuNs / 1e6 / max(frames, 1))
-            Log.i("Roulette", text.replace('\n', ' '))
-            if (stats) runOnUiThread { info.textSize = 11f; info.text = text }
-            statStart = now; frames = 0; gpuNs = 0
+
+        // Full rate for the ball, half for a coasting wheel, nothing for a still picture.
+        pace = if (game.phase == Physics.Phase.BALL) 1 else if (game.wheelSpeed != 0.0) 2 else 0
+        if (pace != 0 && !looping) runOnUiThread { startLoop() }
+    }
+
+    private val loop = object : Choreographer.FrameCallback {
+        override fun doFrame(time: Long) {
+            val every = pace
+            if (every == 0) {
+                looping = false
+                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                return
+            }
+            if (vsync++ % every == 0) gl.requestRender()
+            Choreographer.getInstance().postFrameCallback(this)
         }
+    }
+
+    private fun startLoop() {
+        if (looping || !resumed) return
+        looping = true
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        Choreographer.getInstance().postFrameCallback(loop)
+    }
+
+    private fun showResult(number: Int) {
+        val colour = if (number == 0) "#12643a" else if (number in RED) "#98121a" else "#121011"
+        badge.background = android.graphics.drawable.GradientDrawable().apply {
+            shape = android.graphics.drawable.GradientDrawable.OVAL
+            setColor(Color.parseColor(colour))
+            setStroke((3 * resources.displayMetrics.density).toInt(), Color.parseColor("#c9a45c"))
+        }
+        badge.text = number.toString()
+        badge.visibility = View.VISIBLE
+    }
+
+    private fun send(action: () -> Unit) {
+        gl.queueEvent(action)
+        gl.requestRender()
     }
 
     private fun numbers(): Bitmap {
