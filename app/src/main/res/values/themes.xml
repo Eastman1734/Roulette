@@ -1,0 +1,6 @@
+<resources>
+    <style name="T" parent="android:Theme.DeviceDefault.NoActionBar">
+        <item name="android:windowSwipeToDismiss">false</item>
+        <item name="android:windowBackground">@android:color/black</item>
+    </style>
+</resources>
