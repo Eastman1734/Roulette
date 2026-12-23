@@ -36,9 +36,9 @@ Requires Wear OS 3 or newer (API 30+) with OpenGL ES 3.0.
 
 1. Download the APK from [Releases](https://github.com/Eastman1734/Roulette/releases/latest).
 2. Turn on wireless debugging on the watch and connect with `adb connect <ip:port>` (pair first with `adb pair` if needed).
-3. `adb install -r Roulette-1.1.apk`
+3. `adb install -r Roulette-1.2.apk`
 
-If a build signed with a different key is already installed, uninstall it first.
+If a build signed with a different key is already installed, uninstall it first. This includes 1.0 and 1.1, which were signed with a debug key.
 
 ## Build from source
 
