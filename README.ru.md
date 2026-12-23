@@ -36,7 +36,7 @@
 
 1. Скачайте APK из [Releases](https://github.com/Eastman1734/Roulette/releases/latest).
 2. Включите на часах отладку по Wi-Fi и подключитесь: `adb connect <ip:порт>` (при необходимости сначала `adb pair`).
-3. `adb install -r Roulette-1.0.apk`
+3. `adb install -r Roulette-1.1.apk`
 
 Если уже стоит сборка с другой подписью, сначала удалите её.
 
