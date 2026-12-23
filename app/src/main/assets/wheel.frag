@@ -1,7 +1,7 @@
 #version 300 es
 precision highp float;
 uniform float ang,hr,bz;uniform vec2 tilt,bp;uniform sampler2D sa,sn;out vec4 o;
-const float px=.0055;
+uniform int ss;
 float sq(float x){return x*x;}
 float hs(vec3 p){return fract(sin(dot(p,vec3(127.1,311.7,74.7)))*43758.5453);}
 vec2 rot(vec2 p){float c=cos(ang),s=sin(ang);return vec2(c*p.x+s*p.y,-s*p.x+c*p.y);}
@@ -13,9 +13,9 @@ vec3 c=mix(vec3(.03,.018,.012),vec3(.3,.23,.17),smoothstep(-.7,.9,R.y));
 c+=vec3(2.8,2.3,1.7)*pow(max(dot(R,normalize(vec3(-.45,.55,.7))),0.),30.);
 c+=vec3(.7,.85,1.2)*pow(max(dot(R,normalize(vec3(.65,-.25,.72))),0.),60.);
 return c+vec3(.5,.36,.22)*exp(-90.*sq(R.z-.45));}
-void main(){
-vec2 p0=gl_FragCoord.xy/hr-1.,p=D(p0);float r=length(p);
-vec2 w=r<.73?rot(p):p,uv=w*.5+.5;float lod=r<.73?.6:.9;
+vec3 shade(vec2 f){
+vec2 p0=f/hr-1.,p=D(p0);float r=length(p);
+vec2 w=r<.73?rot(p):p,uv=w*.5+.5;float lod=max(0.,log2(1024.*(r<.73?.9125:1.35)/(2.*hr*float(ss)))-(ss>1?.3:1.1));
 vec4 A=textureLod(sa,uv,lod);vec3 alb=A.rgb*A.rgb;float m=A.a;
 vec2 nn=textureLod(sn,uv,lod).xy*2.-1.;
 if(r<.73){float c=cos(ang),s=sin(ang);nn=vec2(c*nn.x-s*nn.y,s*nn.x+c*nn.y);}
@@ -36,5 +36,9 @@ vec2 d=(p0-bp)/(.032*(1.+bz*2.5));float l=length(d);
 if(l<1.15){vec3 bn=normalize(vec3(d,sqrt(max(0.,1.-l*l))));vec3 bR=vec3(2.*bn.z*bn.xy,2.*bn.z*bn.z-1.);
 vec3 bc=vec3(.78,.7,.52)*(.18+.8*max(dot(bn,L),0.))+env(bR)*.22+pow(max(dot(bR,L),0.),35.)*1.2;
 col=mix(col,bc,1.-smoothstep(.9,1.1,l));}
-col*=1.-smoothstep(1.-px,1.,r);col=col/(1.+col*.25);
-o=vec4(pow(col,vec3(1./2.2))+(hs(vec3(gl_FragCoord.xy,0))-.5)/255.,1);}
+col*=1.-smoothstep(1.-1./hr,1.,r);col=col/(1.+col*.25);
+return pow(col,vec3(1./2.2));}
+// ss x ss samples per pixel: keeps thin brass crisp without crawling.
+void main(){vec3 c=vec3(0);
+for(int i=0;i<ss;i++)for(int j=0;j<ss;j++)c+=shade(gl_FragCoord.xy+(vec2(i,j)+.5)/float(ss)-.5);
+o=vec4(c/float(ss*ss)+(hs(vec3(gl_FragCoord.xy,0))-.5)/255.,1);}

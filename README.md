@@ -26,6 +26,7 @@ No result is picked in advance. The ball is a rigid body in 3D, stepped every mi
 
 - **Haptics.** Hard hits are felt as ticks whose strength follows the impact speed.
 - **Live highlights.** Reflections on wood and brass move with your wrist.
+- **Sharp on any screen.** Drawn at the watch’s own resolution with 2×2 supersampling; a slow GPU drops to one sample while things move.
 - **Battery aware.** Shape and materials are computed once into textures. The screen redraws at full rate for the ball, at half rate for a coasting wheel, and a still picture is redrawn only when the highlights move.
 - **Standalone.** No phone app. The only permission is vibration.
 

@@ -39,11 +39,15 @@ class MainActivity : Activity(), SensorEventListener, GLSurfaceView.Renderer {
     @Volatile private var tiltY = 0f
     private var base: FloatArray? = null
 
-    private val sizes = intArrayOf(480, 400, 360)
-    private var sizeIndex = 0
-
     private var program = 0
-    private var side = 480
+    private var side = 0
+    private var screen = 0 // the watch's own resolution: nothing is scaled afterwards
+    @Volatile private var touching = false
+    // Set when this GPU cannot keep up with 2x2 sampling in motion.
+    private var slow = false
+    private var frames = 0
+    private var late = 0
+    private var period = 1f / 60f
     private var last = 0L
 
     override fun onCreate(state: Bundle?) {
@@ -54,10 +58,11 @@ class MainActivity : Activity(), SensorEventListener, GLSurfaceView.Renderer {
         gl.setEGLContextClientVersion(3)
         gl.setRenderer(this)
         gl.renderMode = GLSurfaceView.RENDERMODE_WHEN_DIRTY
-        gl.holder.setFixedSize(sizes[0], sizes[0])
+        screen = min(resources.displayMetrics.widthPixels, resources.displayMetrics.heightPixels)
+        period = 1f / (display?.refreshRate ?: 60f)
         info = TextView(this).apply { setTextColor(Color.WHITE); textSize = 11f; setShadowLayer(4f, 0f, 0f, Color.BLACK) }
         val root = FrameLayout(this)
-        root.addView(gl)
+        root.addView(gl, FrameLayout.LayoutParams(screen, screen, Gravity.CENTER))
         root.addView(info, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
         // The result: the number in a circle of its pocket colour.
         badge = TextView(this).apply {
@@ -67,7 +72,7 @@ class MainActivity : Activity(), SensorEventListener, GLSurfaceView.Renderer {
             typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
             visibility = View.GONE
         }
-        val size = (resources.displayMetrics.widthPixels * 0.34f).toInt()
+        val size = (screen * 0.34f).toInt()
         badge.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, size * 0.5f)
         root.addView(badge, FrameLayout.LayoutParams(size, size, Gravity.CENTER))
         setContentView(root)
@@ -84,7 +89,7 @@ class MainActivity : Activity(), SensorEventListener, GLSurfaceView.Renderer {
             val cx = e.x - v.width / 2f
             val cy = v.height / 2f - e.y
             when (e.actionMasked) {
-                MotionEvent.ACTION_DOWN -> { x0 = cx; y0 = cy; moved = false; speed = 0.0 }
+                MotionEvent.ACTION_DOWN -> { touching = true; x0 = cx; y0 = cy; moved = false; speed = 0.0 }
                 MotionEvent.ACTION_MOVE -> {
                     if (hypot(cx - x0, cy - y0) > slop) moved = true
                     if (moved) {
@@ -97,7 +102,9 @@ class MainActivity : Activity(), SensorEventListener, GLSurfaceView.Renderer {
                         badge.visibility = View.GONE
                     }
                 }
+                MotionEvent.ACTION_CANCEL -> { touching = false; gl.requestRender() }
                 MotionEvent.ACTION_UP -> {
+                    touching = false
                     if (moved) {
                         val s = if (e.eventTime - t > 90) 0.0 else speed
                         send { game.release(s) }
@@ -211,6 +218,8 @@ class MainActivity : Activity(), SensorEventListener, GLSurfaceView.Renderer {
         for (i in 0..1) G.glFramebufferTexture2D(G.GL_FRAMEBUFFER, G.GL_COLOR_ATTACHMENT0 + i, G.GL_TEXTURE_2D, tex[i], 0)
         G.glDrawBuffers(2, intArrayOf(G.GL_COLOR_ATTACHMENT0, G.GL_COLOR_ATTACHMENT1), 0)
         val bake = link("bake.frag")
+        // Edges are baked about one screen pixel wide, never finer than a texel.
+        G.glUniform1f(G.glGetUniformLocation(bake, "px"), max(1f / screen, 0.002f))
         G.glViewport(0, 0, 1024, 1024)
         G.glDrawArrays(G.GL_TRIANGLES, 0, 3)
         G.glBindFramebuffer(G.GL_FRAMEBUFFER, 0)
@@ -236,7 +245,9 @@ class MainActivity : Activity(), SensorEventListener, GLSurfaceView.Renderer {
 
     override fun onDrawFrame(unused: GL10?) {
         val now = System.nanoTime()
-        val dt = if (last == 0L) 0f else min((now - last) / 1e9f, 0.05f)
+        val gap = if (last == 0L) 0f else (now - last) / 1e9f
+        val dt = min(gap, 0.05f)
+        watchPace(gap)
         last = now
         game.step(dt.toDouble())
         // Only real hits are felt; soft bounces stay silent.
@@ -251,7 +262,12 @@ class MainActivity : Activity(), SensorEventListener, GLSurfaceView.Renderer {
             val v = ORDER[game.pocket]
             runOnUiThread { showResult(v) }
         }
+        // Full rate for the ball, half for a coasting wheel, nothing for a still picture.
+        pace = if (game.phase == Physics.Phase.BALL) 1 else if (game.wheelSpeed != 0.0) 2 else 0
+
         fun u(n: String) = G.glGetUniformLocation(program, n)
+        // A still picture is always drawn at full quality.
+        G.glUniform1i(u("ss"), if (slow && (pace != 0 || touching)) 1 else 2)
         G.glUniform1f(u("ang"), (game.wheel % (2 * PI)).toFloat())
         G.glUniform1f(u("hr"), side / 2f)
         G.glUniform2f(u("tilt"), tiltX, tiltY)
@@ -262,9 +278,20 @@ class MainActivity : Activity(), SensorEventListener, GLSurfaceView.Renderer {
         G.glUniform1f(u("bz"), if (hidden) 0f else game.z.toFloat())
         G.glDrawArrays(G.GL_TRIANGLES, 0, 3)
 
-        // Full rate for the ball, half for a coasting wheel, nothing for a still picture.
-        pace = if (game.phase == Physics.Phase.BALL) 1 else if (game.wheelSpeed != 0.0) 2 else 0
         if (pace != 0 && !looping) runOnUiThread { startLoop() }
+    }
+
+    /** Drops to one sample in motion if more than 6 of 30 frames miss their time. */
+    private fun watchPace(gap: Float) {
+        if (slow || pace == 0 || gap == 0f || gap > 0.25f) return
+        if (gap > pace * period * 1.3f) late++
+        if (++frames < 30) return
+        if (late > 6) {
+            slow = true
+            Log.i("Roulette", "${screen}px: 1 sample in motion, 2x2 at rest")
+        }
+        frames = 0
+        late = 0
     }
 
     private val loop = object : Choreographer.FrameCallback {

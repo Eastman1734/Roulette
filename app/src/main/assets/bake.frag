@@ -1,7 +1,7 @@
 #version 300 es
 precision highp float;
 const float ang=0.;float sq(float x){return x*x;}uniform sampler2D tx;layout(location=0)out vec4 oa;layout(location=1)out vec4 on;
-const float PI=3.14159265,ST=PI*2./37.,px=.0055;
+const float PI=3.14159265,ST=PI*2./37.;uniform float px;
 float hs(vec3 p){return fract(sin(dot(p,vec3(127.1,311.7,74.7)))*43758.5453);}
 float ns(vec3 p){vec3 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);
 return mix(mix(mix(hs(i),hs(i+vec3(1,0,0)),f.x),mix(hs(i+vec3(0,1,0)),hs(i+vec3(1,1,0)),f.x),f.y),
