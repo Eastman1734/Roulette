@@ -22,9 +22,9 @@ class MainActivity : Activity(), SensorEventListener, GLSurfaceView.Renderer {
     private lateinit var info: TextView
     private lateinit var sensors: SensorManager
 
-    @Volatile private var ang = 0f
-    @Volatile private var speed = 1.6f
-    @Volatile private var dragging = false
+    private val game = Physics() // touched on the GL thread only
+    private var shown = false
+    @Volatile private var stats = false
     @Volatile private var tiltX = 0f
     @Volatile private var tiltY = 0f
     private var base: FloatArray? = null
@@ -34,7 +34,6 @@ class MainActivity : Activity(), SensorEventListener, GLSurfaceView.Renderer {
 
     private var program = 0
     private var side = 480
-    private var ball = 0.0
     private var last = 0L
     private var statStart = 0L
     private var frames = 0
@@ -56,30 +55,19 @@ class MainActivity : Activity(), SensorEventListener, GLSurfaceView.Renderer {
         touch()
     }
 
+    // Tap 1 spins the wheel, tap 2 throws the ball where the finger is. Long press: frame stats.
     private fun touch() {
-        var a = 0f; var t = 0L; var x0 = 0f; var y0 = 0f; var moved = false
-        val slop = ViewConfiguration.get(this).scaledTouchSlop
         gl.setOnTouchListener { v, e ->
-            val now = atan2(v.height / 2f - e.y, e.x - v.width / 2f)
-            when (e.actionMasked) {
-                MotionEvent.ACTION_DOWN -> { dragging = true; speed = 0f; moved = false; x0 = e.x; y0 = e.y }
-                MotionEvent.ACTION_MOVE -> {
-                    if (hypot(e.x - x0, e.y - y0) > slop) moved = true
-                    val d = atan2(sin(now - a), cos(now - a))
-                    val dt = max(e.eventTime - t, 8L) / 1000f
-                    ang += d
-                    speed = (speed * 0.4f + d / dt * 0.6f).coerceIn(-14f, 14f)
-                }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    if (e.eventTime - t > 90) speed = 0f
-                    if (!moved && e.eventTime - e.downTime < 300) {
-                        sizeIndex = (sizeIndex + 1) % sizes.size
-                        gl.holder.setFixedSize(sizes[sizeIndex], sizes[sizeIndex])
-                    }
-                    dragging = false
+            if (e.actionMasked == MotionEvent.ACTION_UP) {
+                if (e.eventTime - e.downTime > 600) {
+                    stats = !stats
+                    info.text = ""
+                } else {
+                    val a = atan2(v.height / 2f - e.y, e.x - v.width / 2f).toDouble()
+                    info.text = ""
+                    gl.queueEvent { game.tap(a); shown = false }
                 }
             }
-            a = now; t = e.eventTime
             true
         }
     }
@@ -158,13 +146,21 @@ class MainActivity : Activity(), SensorEventListener, GLSurfaceView.Renderer {
         val now = System.nanoTime()
         val dt = if (last == 0L) 0f else min((now - last) / 1e9f, 0.05f)
         last = now
-        if (!dragging) { ang += speed * dt; speed *= exp(-0.25f * dt) }
-        ball -= 4.5 * dt
+        val n = ceil(dt / 0.002f).toInt()
+        repeat(n) { game.step(dt.toDouble() / n) }
+        if (game.phase == Physics.Phase.DONE && !shown) {
+            shown = true
+            val v = ORDER[game.pocket]
+            runOnUiThread { info.textSize = 44f; info.text = v.toString() }
+        }
         fun u(n: String) = G.glGetUniformLocation(program, n)
-        G.glUniform1f(u("ang"), ang)
+        G.glUniform1f(u("ang"), (game.wheel % (2 * PI)).toFloat())
         G.glUniform1f(u("hr"), side / 2f)
         G.glUniform2f(u("tilt"), tiltX, tiltY)
-        G.glUniform2f(u("bp"), 0.921f * cos(ball).toFloat(), 0.921f * sin(ball).toFloat())
+        val hidden = game.phase == Physics.Phase.IDLE || game.phase == Physics.Phase.WHEEL
+        val m = game.r
+        val d = if (hidden) 9.0 else if (m < 0.73) m / 0.9125 else 0.8 + (m - 0.73) / 1.35
+        G.glUniform2f(u("bp"), (d * cos(game.th)).toFloat(), (d * sin(game.th)).toFloat())
         val t0 = System.nanoTime()
         G.glDrawArrays(G.GL_TRIANGLES, 0, 3)
         G.glFinish() // probe only: wait for the GPU to measure the real frame cost
@@ -174,7 +170,7 @@ class MainActivity : Activity(), SensorEventListener, GLSurfaceView.Renderer {
         else if (now - statStart > 1_000_000_000L) {
             val text = "%d px\n%.0f fps\n%.1f ms".format(side, frames * 1e9 / (now - statStart), gpuNs / 1e6 / max(frames, 1))
             Log.i("Roulette", text.replace('\n', ' '))
-            runOnUiThread { info.text = text }
+            if (stats) runOnUiThread { info.textSize = 11f; info.text = text }
             statStart = now; frames = 0; gpuNs = 0
         }
     }

@@ -11,7 +11,7 @@ float seg(vec2 p,vec2 b){float t=clamp(dot(p,b)/dot(b,b),0.,1.);return length(p-
 float arms(vec2 q){vec2 a=abs(q);if(a.y>a.x)a=a.yx;return min(seg(a,vec2(.23,0))-.015,length(a-vec2(.24,0))-.033);}
 float rnd(float d,float w){float x=clamp(-d/w,0.,1.);return w*sqrt(x*(2.-x));}
 float dia(vec2 p){float k=floor(atan(p.y,p.x)/(PI/4.));float c=(k+.5)*PI/4.;vec2 u=vec2(cos(c),sin(c));
-vec2 l=vec2(dot(p,u)-.802,dot(p,vec2(-u.y,u.x)));vec2 s=mod(k,2.)<.5?vec2(.048,.018):vec2(.018,.048);return 1.-abs(l.x)/s.x-abs(l.y)/s.y;}
+vec2 l=vec2(dot(p,u)-.802,dot(p,vec2(-u.y,u.x)));vec2 s=mod(k,2.)<.5?vec2(.0576,.0216):vec2(.0216,.0576);return 1.-abs(l.x)/s.x-abs(l.y)/s.y;}
 float fret(vec2 q){return abs(fract(atan(q.x,q.y)/ST)-.5)*ST*length(q);}
 vec2 D(vec2 p){float r=length(p);float m=r<.8?r*.9125:.73+(r-.8)*1.35;return p*(m/max(r,1e-4));}
 float H(vec2 p){p=D(p);float r=length(p);
